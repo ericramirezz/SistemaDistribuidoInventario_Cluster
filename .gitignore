@@ -1,0 +1,4 @@
+# datos generados al correr los nodos (bd sqlite e historial de mensajes)
+sistema_inventario/datos/
+__pycache__/
+*.pyc

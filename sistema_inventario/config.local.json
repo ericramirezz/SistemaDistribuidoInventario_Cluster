@@ -1,0 +1,10 @@
+{
+    "hostname": "nodo1",
+    "puerto": 5000,
+    "nodos": {
+        "nodo1": {"id": 1, "ip": "127.0.0.1", "puerto": 5001},
+        "nodo2": {"id": 2, "ip": "127.0.0.1", "puerto": 5002},
+        "nodo3": {"id": 3, "ip": "127.0.0.1", "puerto": 5003},
+        "nodo4": {"id": 4, "ip": "127.0.0.1", "puerto": 5004}
+    }
+}
