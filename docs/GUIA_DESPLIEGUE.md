@@ -6,10 +6,10 @@ Plan de red (red NAT por defecto de libvirt, `virbr0`, 192.168.122.0/24):
 
 | VM en Boxes       | Nodo  | Sucursal           | IP fija          | Puerto |
 |-------------------|-------|--------------------|------------------|--------|
-| Debian 12 SD - 1  | nodo1 | Sucursal Norte     | 192.168.122.101  | 5000   |
-| Debian 12 SD - 2  | nodo2 | Sucursal Centro    | 192.168.122.102  | 5000   |
-| Debian 12 SD - 3  | nodo3 | Sucursal Occidente | 192.168.122.103  | 5000   |
-| Debian 12 SD - 4  | nodo4 | Sucursal Sur       | 192.168.122.104  | 5000   |
+| Debian 12 SD - 1  | nodo1 | Sucursal Acapulco  | 192.168.122.101  | 5000   |
+| Debian 12 SD - 2  | nodo2 | Sucursal Pedregal  | 192.168.122.102  | 5000   |
+| Debian 12 SD - 3  | nodo3 | Sucursal Azcapotzalco | 192.168.122.103  | 5000   |
+| Debian 12 SD - 4  | nodo4 | Sucursal Naucalpan | 192.168.122.104  | 5000   |
 
 > Si vas a usar otras VMs de las 13 que tienes, solo respeta el número de nodo.
 
@@ -123,25 +123,35 @@ En el encabezado del menú verás el rol (MAESTRO/ESCLAVO), quién es el maestro
 
 ---
 
-## Paso 6: dejar las VMs listas para la USB
+## Paso 6: dejar las VMs listas para la USB (el profesor usa Windows)
 
 1. En las 4 VMs, borra los datos de prueba para que todas arranquen en la versión 0:
    `rm -rf ~/proyecto_sd/sistema_inventario/datos`
 2. Apaga las 4 VMs desde Debian (Apagar), no solo cerrando la ventana.
-3. En el host, exporta discos y definiciones. Se comprimen y quedan de unos 3 a 5 GB cada una; una USB de 32 GB alcanza:
+3. **Formatea la USB en exFAT o NTFS, no en FAT32.** FAT32 no acepta archivos de más de 4 GB y cada disco mide unos 5 a 7 GB. En total ocupan unos 25 GB, así que usa una USB de **64 GB** (una de 32 GB queda muy justa).
+4. En el host, convierte los discos a `.vmdk`. Este formato abre en VirtualBox y en VMware:
 
 ```bash
-USB=/run/media/$USER/TU_USB/MVs        # ajusta la ruta de tu USB
-mkdir -p "$USB"
-for i in "" -2 -3 -4; do
-  n=$([ -z "$i" ] && echo 1 || echo ${i#-})
-  qemu-img convert -p -c -O qcow2 ~/.local/share/gnome-boxes/images/debian12-uni$i "$USB/nodo$n.qcow2"
-  virsh -c qemu:///session dumpxml debian12-uni$i > "$USB/nodo$n.xml"
+USB=/run/media/$USER/TU_USB            # ajusta la ruta de tu USB
+mkdir -p "$USB/MVs" "$USB/codigo"
+for n in 1 2 3 4; do
+  origen=~/.local/share/gnome-boxes/images/debian12-uni$([ $n -gt 1 ] && echo -$n)
+  qemu-img convert -p -O vmdk -o adapter_type=lsilogic,subformat=monolithicSparse "$origen" "$USB/MVs/nodo$n.vmdk"
 done
+cp -r sistema_inventario despliegue "$USB/codigo/" && rm -rf "$USB/codigo/sistema_inventario/datos"
+sync
 ```
 
-**Para abrirlas en otra PC con Boxes o virt-manager (KVM):** copia el `.qcow2`, en Boxes usa *Crear máquina virtual → Archivo de imagen de disco* y elígelo. Conéctala a la red NAT `default`.
+5. Copia también a la USB `ARCHIVO_TECNICO.pdf` (exporta `docs/ARCHIVO_TECNICO.md` con las credenciales llenas) y `DOCUMENTACION.pdf`.
 
-**Si el profesor usa VMware Workstation:** convierte cada disco con
-`qemu-img convert -p -O vmdk -o adapter_type=lsilogic,subformat=monolithicSparse nodo1.qcow2 nodo1.vmdk`.
-En VMware crea una VM *Debian 12 64-bit* con "usar un disco existente" y pon **las 4 en la misma red** (NAT o un mismo *LAN Segment*). Como la IP fija está dentro de cada VM, se comunican entre sí aunque la red de VMware use otra subred.
+**Prueba antes de entregar (recomendado).** En tu Fedora, arranca un `.vmdk` con hardware igual al de VirtualBox (disco SATA y tarjeta Intel e1000). Si llega a la pantalla de inicio de sesión y `ip -brief address` muestra la IP fija, funcionará en Windows:
+
+```bash
+qemu-system-x86_64 -enable-kvm -m 2048 -snapshot \
+  -drive file="$USB/MVs/nodo1.vmdk",if=none,id=d0 -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 \
+  -netdev user,id=n0 -device e1000,netdev=n0
+```
+
+(`-snapshot` evita que se modifique el disco de la USB.)
+
+Las instrucciones de instalación en Windows (VirtualBox o VMware) para el profesor están en `docs/ARCHIVO_TECNICO.md`, sección 4.

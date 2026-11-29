@@ -87,10 +87,10 @@ CREATE INDEX IF NOT EXISTS idx_inventario_sucursal ON inventario(id_sucursal);
 
 # datos semilla: son iguales en los 4 nodos, así todas las réplicas arrancan en la versión 0
 SUCURSALES_BASE = {
-    1: ("Sucursal Norte", "Monterrey"),
-    2: ("Sucursal Centro", "Ciudad de México"),
-    3: ("Sucursal Occidente", "Guadalajara"),
-    4: ("Sucursal Sur", "Mérida"),
+    1: ("Sucursal Acapulco", "Acapulco, Gro."),
+    2: ("Sucursal Pedregal", "Coyoacán, CDMX"),
+    3: ("Sucursal Azcapotzalco", "Azcapotzalco, CDMX"),
+    4: ("Sucursal Naucalpan", "Naucalpan, Edo. Méx."),
 }
 CAPACIDAD_BASE = 50
 
@@ -105,12 +105,12 @@ ARTICULOS_BASE = [
 
 CLIENTES_BASE = [
     # (id, nombre, teléfono, dirección, sucursal donde se registró)
-    (1, "Ana López Martínez", "8112345678", "Av. Constitución 120, Monterrey", 1),
-    (2, "Carlos Hernández Ruiz", "5523456789", "Calle Madero 45, CDMX", 2),
-    (3, "María Fernanda Torres", "3334567890", "Av. Vallarta 900, Guadalajara", 3),
-    (4, "José Luis Morales", "9995678901", "Calle 60 No. 500, Mérida", 4),
-    (5, "Lucía Gómez Castro", "8116789012", "Av. Garza Sada 300, Monterrey", 1),
-    (6, "Roberto Sánchez Díaz", "5527890123", "Insurgentes Sur 1500, CDMX", 2),
+    (1, "Ana López Martínez", "7441234567", "Av. Costera Miguel Alemán 120, Acapulco", 1),
+    (2, "Carlos Hernández Ruiz", "5523456789", "Periférico Sur 4500, Pedregal, CDMX", 2),
+    (3, "María Fernanda Torres", "5534567890", "Av. Aquiles Serdán 900, Azcapotzalco, CDMX", 3),
+    (4, "José Luis Morales", "5545678901", "Blvd. Manuel Ávila Camacho 500, Naucalpan", 4),
+    (5, "Lucía Gómez Castro", "7446789012", "Av. Cuauhtémoc 300, Acapulco", 1),
+    (6, "Roberto Sánchez Díaz", "5527890123", "Av. San Jerónimo 1500, CDMX", 2),
 ]
 
 
@@ -232,7 +232,7 @@ def huella():
 def sucursales():
     return _consultar("""
         SELECT s.id_sucursal, s.nombre, s.ciudad, s.capacidad, s.estado,
-               COUNT(i.serie) AS ocupacion,
+               COUNT(i.serie) AS en_inventario,
                s.capacidad - COUNT(i.serie) AS libre
         FROM sucursales s
         LEFT JOIN inventario i ON i.id_sucursal = s.id_sucursal
@@ -358,16 +358,17 @@ def _ejecutar(conexion, op):
         _revisar_capacidad(conexion)
 
     elif tipo == "venta":
-        # se descuenta la unidad del inventario y se guarda su guía de envío
-        cursor = conexion.execute(
-            "DELETE FROM inventario WHERE id_articulo = ? AND serie = ? AND id_sucursal = ?",
-            (op["id_articulo"], op["serie"], op["id_sucursal"]))
-        _exigir(cursor.rowcount == 1, "la unidad ya no está disponible (¿se vendió en otra sucursal?)")
-        conexion.execute(
-            "INSERT INTO guias (id_guia, id_articulo, serie, id_sucursal, id_cliente, "
-            "sucursal_venta, precio, fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (op["id_guia"], op["id_articulo"], op["serie"], op["id_sucursal"], op["id_cliente"],
-             op["sucursal_venta"], op["precio"], op["fecha"]))
+        # por cada unidad vendida: se descuenta del inventario y se guarda su guía de envío
+        for serie, id_guia in op["unidades"]:
+            cursor = conexion.execute(
+                "DELETE FROM inventario WHERE id_articulo = ? AND serie = ? AND id_sucursal = ?",
+                (op["id_articulo"], serie, op["id_sucursal"]))
+            _exigir(cursor.rowcount == 1, "la unidad ya no está disponible (¿se vendió en otra sucursal?)")
+            conexion.execute(
+                "INSERT INTO guias (id_guia, id_articulo, serie, id_sucursal, id_cliente, "
+                "sucursal_venta, precio, fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (id_guia, op["id_articulo"], serie, op["id_sucursal"], op["id_cliente"],
+                 op["sucursal_venta"], op["precio"], op["fecha"]))
 
     elif tipo == "alta_cliente":
         conexion.execute(

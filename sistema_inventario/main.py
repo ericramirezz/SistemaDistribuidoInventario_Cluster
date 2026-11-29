@@ -131,7 +131,7 @@ def confirmar(mensaje):
 
 
 def compactar(numeros):
-    # convierte [1, 2, 3, 5, 7, 8] en "1-3, 5, 7-8" para mostrar series
+    # convierte [1, 2, 3, 5, 7, 8] en "01-03, 05, 07-08" para mostrar series
     numeros = sorted(numeros)
     if not numeros:
         return "-"
@@ -141,7 +141,8 @@ def compactar(numeros):
         if numero is not None and numero == anterior + 1:
             anterior = numero
             continue
-        tramos.append(str(inicio) if inicio == anterior else f"{inicio}-{anterior}")
+        tramos.append(logistica.formato_serie(inicio) if inicio == anterior
+                      else f"{logistica.formato_serie(inicio)}-{logistica.formato_serie(anterior)}")
         if numero is not None:
             inicio = anterior = numero
     return ", ".join(tramos)
@@ -203,7 +204,7 @@ def ver_inventario_general():
         print(f"  {articulo['id_articulo']:>3}  {articulo['nombre'][:23]:<24}{dinero(articulo['precio']):>12}"
               f"{celdas}{articulo['existencias']:>7}")
     print("  " + SUBLINEA[:-2])
-    for titulo, campo in (("Ocupación", "ocupacion"), ("Espacio libre", "libre"), ("Capacidad", "capacidad")):
+    for titulo, campo in (("Inventario", "en_inventario"), ("Espacio libre", "libre"), ("Capacidad", "capacidad")):
         celdas = "".join(f"{s[campo]:>6}" for s in sucursales)
         total = sum(s[campo] for s in sucursales)
         print(f"  {'':>3}  {titulo:<24}{'':>12}{celdas}{total:>7}")
@@ -217,7 +218,7 @@ def ver_inventario_general():
 def ver_inventario_sucursal():
     for sucursal in db.sucursales():
         print(f"  S{sucursal['id_sucursal']}. {sucursal['nombre']:<20} [{sucursal['estado']}]  "
-              f"{sucursal['ocupacion']}/{sucursal['capacidad']} unidades")
+              f"inventario: {sucursal['en_inventario']}/{sucursal['capacidad']} unidades")
     id_sucursal = leer_entero(f"\n  ID de la sucursal (Enter = esta sucursal, S{red.MI_ID}): ", minimo=1, opcional=True)
     if id_sucursal is None:
         id_sucursal = red.MI_ID
@@ -226,7 +227,7 @@ def ver_inventario_sucursal():
         print("  [!] Esa sucursal no existe.")
         return
     print(f"\n  INVENTARIO DE {sucursal['nombre'].upper()} ({sucursal['ciudad']}) - estado {sucursal['estado']}")
-    print(f"  Ocupación: {sucursal['ocupacion']}/{sucursal['capacidad']} | espacio libre: {sucursal['libre']}")
+    print(f"  Inventario: {sucursal['en_inventario']}/{sucursal['capacidad']} | espacio libre: {sucursal['libre']}")
     print("  " + SUBLINEA[:-2])
     agrupadas = collections.OrderedDict()
     for unidad in db.unidades(id_sucursal=id_sucursal):
@@ -310,41 +311,88 @@ def comprar_articulo():
     pausa()
 
 
+def _existencias_por_sucursal(id_articulo):
+    # sucursales activas que tienen el artículo -> unidades disponibles en cada una
+    activas = [s for s in db.sucursales() if s["estado"] == "ACTIVA"]
+    matriz = db.existencias()
+    return collections.OrderedDict(
+        (s["id_sucursal"], matriz.get((id_articulo, s["id_sucursal"]), 0))
+        for s in activas if matriz.get((id_articulo, s["id_sucursal"]), 0) > 0)
+
+
 def _vender(articulo, cliente):
-    # todo esto ocurre dentro de la sección crítica
-    disponibles = existencias_activas().get(articulo["id_articulo"], 0)
+    # todo esto ocurre dentro de la sección crítica: nadie más vende este artículo mientras tanto
+    id_articulo = articulo["id_articulo"]
+    disponibles = sum(_existencias_por_sucursal(id_articulo).values())
     if disponibles == 0:
         print(f"  [!] Ya no hay existencias de '{articulo['nombre']}' en las sucursales activas.")
         return
-    print(f"  Hay {disponibles} unidad(es) disponibles de '{articulo['nombre']}' ({dinero(articulo['precio'])}).")
-    if not confirmar(f"  ¿Confirmar la compra para {cliente['nombre']}? (s/n): "):
-        print("  Compra cancelada.")
-        return
-    respuesta = logistica.comprar(articulo["id_articulo"], cliente["id_cliente"])
-    if not respuesta["ok"]:
-        mostrar_resultado_error(respuesta)
-        return
-    imprimir_guia(respuesta["resultado"])
-    print(f"  {respuesta['mensaje']}")
+    print(f"  Hay {disponibles} unidad(es) disponibles de '{articulo['nombre']}' "
+          f"({dinero(articulo['precio'])} c/u).")
+    pedidas = leer_entero(f"  ¿Cuántas unidades quieres comprar? (1-{disponibles}): ", minimo=1, maximo=disponibles)
+
+    pendientes = pedidas
+    guias = []
+    while pendientes > 0:
+        por_sucursal = _existencias_por_sucursal(id_articulo)
+        if not por_sucursal:
+            print(f"  [!] Ya no quedan existencias para completar el pedido (faltan {pendientes}).")
+            break
+        print(f"\n  Faltan {pendientes} unidad(es). Sucursales que tienen '{articulo['nombre']}':")
+        for id_sucursal, cantidad in por_sucursal.items():
+            print(f"    {id_sucursal}. {db.sucursal(id_sucursal)['nombre']:<24} {cantidad:>3} unidad(es)")
+        id_sucursal = leer_entero("  Sucursal que surte (Enter = cancelar lo que falta): ", minimo=1, opcional=True)
+        if id_sucursal is None:
+            print("  Se canceló lo que faltaba del pedido.")
+            break
+        if id_sucursal not in por_sucursal:
+            print("  [!] Esa sucursal no tiene el artículo o no está activa.")
+            continue
+        a_vender = min(pendientes, por_sucursal[id_sucursal])
+        nombre = db.sucursal(id_sucursal)["nombre"]
+        if a_vender < pendientes:
+            print(f"  {nombre} solo tiene {a_vender}: se venden esas y después eliges de dónde completar el pedido.")
+        if not confirmar(f"  ¿Confirmar la compra de {a_vender} unidad(es) de {nombre} para {cliente['nombre']}? (s/n): "):
+            print("  Compra cancelada.")
+            break
+        respuesta = logistica.comprar(id_articulo, cliente["id_cliente"], id_sucursal, a_vender)
+        if not respuesta["ok"]:
+            mostrar_resultado_error(respuesta)
+            continue
+        resultado = respuesta["resultado"]
+        imprimir_guias(resultado)
+        print(f"  {respuesta['mensaje']}")
+        guias.extend(resultado["unidades"])
+        pendientes -= resultado["vendidas"]
+
+    if guias:
+        total = len(guias) * articulo["precio"]
+        estado = "completo" if len(guias) == pedidas else "parcial"
+        print(f"\n  Pedido {estado}: {len(guias)} de {pedidas} unidad(es), total {dinero(total)}.")
 
 
-def imprimir_guia(guia):
+def imprimir_guias(venta):
+    series = [logistica.formato_serie(serie) for serie, _ in venta["unidades"]]
     renglones = [
-        ("Número de guía", guia["id_guia"]),
-        ("Artículo", f"{guia['id_articulo']} - {guia['articulo']} (serie {guia['serie']})"),
-        ("Sucursal que surte", nombre_sucursal(guia["id_sucursal"])),
-        ("Cliente", f"{guia['id_cliente']} - {guia['cliente']}"),
-        ("Vendido en", nombre_sucursal(guia["sucursal_venta"])),
-        ("Precio", dinero(guia["precio"])),
-        ("Fecha", guia["fecha"]),
+        ("Artículo", f"{venta['id_articulo']} - {venta['articulo']}"),
+        ("Unidades", f"{len(series)} (series {', '.join(series)})"),
+        ("Sucursal que surte", nombre_sucursal(venta["id_sucursal"])),
+        ("Cliente", f"{venta['id_cliente']} - {venta['cliente']}"),
+        ("Vendido en", nombre_sucursal(venta["sucursal_venta"])),
+        ("Precio unitario", dinero(venta["precio"])),
+        ("Subtotal", dinero(venta["precio"] * len(series))),
+        ("Fecha", venta["fecha"]),
     ]
     ancho = 60
     print("\n  +" + "-" * ancho + "+")
-    print("  |" + "GUÍA DE ENVÍO".center(ancho) + "|")
+    print("  |" + "GUÍA(S) DE ENVÍO".center(ancho) + "|")
     print("  |" + "(idarticulo-serie-sucursal-idcliente)".center(ancho) + "|")
     print("  +" + "-" * ancho + "+")
     for etiqueta, valor in renglones:
         print("  | " + f"{etiqueta:<19}: {valor}"[:ancho - 2].ljust(ancho - 2) + " |")
+    print("  +" + "-" * ancho + "+")
+    for serie, id_guia in venta["unidades"]:
+        print("  | " + f"Guía {id_guia}   (serie {logistica.formato_serie(serie)})".ljust(ancho - 2) + " |")
     print("  +" + "-" * ancho + "+")
 
 
@@ -413,7 +461,8 @@ def consultar_cliente():
     guias = db.guias(id_cliente=id_cliente, limite=100)
     print(f"  Compras: {len(guias)}")
     for guia in guias:
-        print(f"    - guía {guia['id_guia']}: {guia['articulo']} serie {guia['serie']} ({guia['fecha']})")
+        print(f"    - guía {guia['id_guia']}: {guia['articulo']} serie {logistica.formato_serie(guia['serie'])} "
+              f"({guia['fecha']})")
     pausa()
 
 
@@ -470,7 +519,7 @@ def _avisar_espera_cliente(motivo):
 def ver_estado_cluster():
     print("\n  ESTADO DEL CLÚSTER")
     print("  " + SUBLINEA[:-2])
-    print(f"  {'Nodo':<8}{'Dirección':<22}{'Sucursal':<21}{'Rol':<9}{'Conexión':<12}{'Estado':<8}{'Ocupación':>10}")
+    print(f"  {'Nodo':<8}{'Dirección':<22}{'Sucursal':<21}{'Rol':<9}{'Conexión':<12}{'Estado':<8}{'Inventario':>11}")
     print("  " + SUBLINEA[:-2])
     for nodo in sorted(red.NODOS, key=red.id_de):
         datos = red.NODOS[nodo]
@@ -479,9 +528,9 @@ def ver_estado_cluster():
         conexion = "este nodo" if nodo == red.MI_NODO else cluster.estado_nodo(nodo).lower()
         nombre = sucursal["nombre"] if sucursal else "-"
         estado = sucursal["estado"] if sucursal else "-"
-        ocupacion = f"{sucursal['ocupacion']}/{sucursal['capacidad']}" if sucursal else "-"
+        inventario = f"{sucursal['en_inventario']}/{sucursal['capacidad']}" if sucursal else "-"
         direccion = f"{datos['ip']}:{datos['puerto']}"
-        print(f"  {nodo:<8}{direccion:<22}{nombre[:20]:<21}{rol:<9}{conexion:<12}{estado:<8}{ocupacion:>10}")
+        print(f"  {nodo:<8}{direccion:<22}{nombre[:20]:<21}{rol:<9}{conexion:<12}{estado:<8}{inventario:>11}")
     version, txid = db.huella()
     print(f"\n  Versión de datos de esta réplica: {version} (última transacción: {txid})")
     if cluster.soy_lider():
@@ -496,19 +545,24 @@ def ver_estado_cluster():
 
 
 def mensajeria():
-    print("\n  MENSAJERÍA ENTRE SUCURSALES (primer entregable)")
-    print(f"  Destinos: todos, {', '.join(red.otros_nodos())}")
-    destino = leer_texto("  Destino: ", obligatorio=True).lower()
-    if destino != "todos" and destino not in red.otros_nodos():
-        print("  [!] Destino inválido.")
-        return
-    texto = leer_texto("  Mensaje: ", obligatorio=True)
-    for nodo, respuesta in red.enviar_chat(destino, texto).items():
-        if respuesta:
-            print(f"  [*] {nodo} confirmó la recepción ({respuesta.get('fecha')})")
-        else:
-            print(f"  [!] No se pudo contactar a {nodo}")
-    pausa()
+    while True:
+        print("\n  ENVIAR MENSAJE")
+        print("  1. Broadcast (todas las sucursales)")
+        opciones = {1: "todos"}
+        for indice, nodo in enumerate(sorted(red.otros_nodos(), key=red.id_de), start=2):
+            opciones[indice] = nodo
+            print(f"  {indice}. {nombre_sucursal(red.id_de(nodo))} ({nodo})")
+        print("  0. Volver")
+        eleccion = leer_entero("  Destino: ", minimo=0, maximo=len(opciones))
+        if eleccion == 0:
+            return
+        destino = opciones[eleccion]
+        texto = leer_texto("  Mensaje: ", obligatorio=True)
+        for nodo, respuesta in red.enviar_chat(destino, texto).items():
+            if respuesta:
+                print(f"  [*] {nodo} confirmó la recepción ({respuesta.get('fecha')})")
+            else:
+                print(f"  [!] No se pudo contactar a {nodo}")
 
 
 def _resumen_mensaje(mensaje):
@@ -526,7 +580,7 @@ def _resumen_mensaje(mensaje):
 
 def ver_historial():
     registros = red.leer_historial(30)
-    print("\n  HISTORIAL DE MENSAJES DE ESTE NODO (últimos 30, sin latidos)")
+    print("\n  HISTORIAL DE MENSAJES DE ESTE NODO")
     print("  " + SUBLINEA[:-2])
     if not registros:
         print("  (vacío)")
@@ -554,7 +608,6 @@ def menu_herramientas():
         print("  1. Ver historial de mensajes de este nodo")
         print("  2. Ver bitácora de transacciones (consenso)")
         print("  3. Reequilibrar inventario entre sucursales activas")
-        print(f"  4. {'Ocultar' if red.VERBOSO else 'Mostrar'} avisos del sistema en pantalla")
         print("  0. Volver")
         opcion = input("  Opción: ").strip()
         if opcion == "0":
@@ -571,9 +624,6 @@ def menu_herramientas():
             else:
                 mostrar_resultado_error(respuesta)
             pausa()
-        elif opcion == "4":
-            red.VERBOSO = not red.VERBOSO
-            print(f"  Avisos del sistema {'activados' if red.VERBOSO else 'desactivados'}.")
         else:
             print("  [!] Opción inválida.")
 
@@ -603,7 +653,7 @@ def menu_principal():
         print("  5. Consultar guías de envío")
         print("  6. Clientes (consultar / registrar / actualizar)")
         print("  7. Estado del clúster")
-        print("  8. Mensajería entre sucursales")
+        print("  8. Enviar mensaje")
         print("  9. Herramientas (historial, bitácora, reequilibrar)")
         print("  0. Salir")
         opcion = input("\n  Selecciona una opción: ").strip()

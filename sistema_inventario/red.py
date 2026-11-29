@@ -277,9 +277,9 @@ def leer_historial(ultimos=25):
 # ---------------------------------------------------------------------------
 
 def _al_recibir_chat(mensaje):
-    alcance = "para todos" if mensaje.get("alcance") == "todos" else "privado"
+    alcance = "broadcast" if mensaje.get("alcance") == "todos" else "privado"
     with _candado_pantalla:
-        print(f"\n  [chat {alcance}] {mensaje.get('origen')} dice: {mensaje.get('texto')}", flush=True)
+        print(f"\n  [mensaje {alcance}] {mensaje.get('origen')} dice: {mensaje.get('texto')}", flush=True)
     return {"ok": True, "status": "recibido"}
 
 

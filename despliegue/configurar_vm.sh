@@ -58,22 +58,40 @@ if systemctl is-active --quiet NetworkManager; then
     nmcli connection up inventario-sd >/dev/null
     echo "IP fija aplicada con NetworkManager (perfil inventario-sd)."
 else
-    # debian sin entorno gráfico usa ifupdown (/etc/network/interfaces)
+    # debian sin entorno gráfico: se usa systemd-networkd con una regla por patrón (en*, eth*),
+    # no por nombre exacto, porque en virtualbox/vmware la tarjeta cambia de nombre (enp0s3, ens33...)
     INTERFAZ="$(ip -o link show | awk -F': ' '$2 != "lo" {print $2; exit}')"
-    cp /etc/network/interfaces "/etc/network/interfaces.respaldo.$(date +%s)"
-    sed -i -E "s/^(allow-hotplug|auto) ${INTERFAZ}\$/# & (desactivado por configurar_vm.sh)/" /etc/network/interfaces
-    sed -i -E "s/^iface ${INTERFAZ} inet dhcp/# & (desactivado por configurar_vm.sh)/" /etc/network/interfaces
-    mkdir -p /etc/network/interfaces.d
-    cat > /etc/network/interfaces.d/inventario-sd <<EOF
-auto ${INTERFAZ}
-iface ${INTERFAZ} inet static
-    address ${IP}/24
-    gateway ${PUERTA}
+    if [[ -f /etc/network/interfaces ]]; then
+        cp /etc/network/interfaces "/etc/network/interfaces.respaldo.$(date +%s)"
+        # se desactiva el dhcp de ifupdown para que no compita con networkd
+        sed -i -E "s/^(allow-hotplug|auto) (en|eth)[^ ]*\$/# & (desactivado por configurar_vm.sh)/" /etc/network/interfaces
+        sed -i -E "s/^iface (en|eth)[^ ]* inet dhcp/# & (desactivado por configurar_vm.sh)/" /etc/network/interfaces
+        ip addr flush dev "${INTERFAZ}" || true
+    fi
+    mkdir -p /etc/systemd/network
+    cat > /etc/systemd/network/10-inventario-sd.network <<EOF
+[Match]
+Name=en* eth*
+
+[Network]
+Address=${IP}/24
+Gateway=${PUERTA}
+DNS=${PUERTA}
 EOF
     echo "nameserver ${PUERTA}" > /etc/resolv.conf
-    ifdown "${INTERFAZ}" >/dev/null 2>&1 || true
-    ifup "${INTERFAZ}"
-    echo "IP fija aplicada con ifupdown en ${INTERFAZ}."
+    systemctl enable --now systemd-networkd >/dev/null 2>&1
+    systemctl restart systemd-networkd
+    echo "IP fija aplicada con systemd-networkd (cualquier tarjeta en*/eth*)."
+fi
+
+# 3b. portabilidad a virtualbox/vmware en windows: el arranque debe incluir todos los controladores
+# de disco (en boxes el disco es virtio; en virtualbox/vmware es sata o scsi)
+if grep -q "^MODULES=dep" /etc/initramfs-tools/initramfs.conf 2>/dev/null; then
+    sed -i "s/^MODULES=dep/MODULES=most/" /etc/initramfs-tools/initramfs.conf
+    update-initramfs -u
+fi
+if grep -qE "^/dev/(vd|sd)[a-z]" /etc/fstab; then
+    echo "AVISO: /etc/fstab usa nombres de disco (/dev/vda...). Cámbialos por UUID (comando blkid) o la vm no arrancará en virtualbox/vmware."
 fi
 
 # 4. python 3 con sqlite (debian 12 ya lo trae)

@@ -18,8 +18,8 @@ from contextlib import contextmanager
 import cluster
 import red
 
-TTL_CANDADO = 60.0      # segundos máximos que un nodo puede retener un candado
-ESPERA_MAXIMA = 45.0    # segundos máximos que una sucursal espera su turno
+TTL_CANDADO = 180.0     # segundos máximos que un nodo puede retener un candado (la compra es interactiva)
+ESPERA_MAXIMA = 90.0    # segundos máximos que una sucursal espera su turno
 
 _condicion = threading.Condition()
 _duenos = {}            # recurso -> {"nodo", "id", "expira"}

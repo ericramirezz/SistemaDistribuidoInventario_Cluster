@@ -20,14 +20,14 @@ Hazlo en las 4 VMs. Para probar en una sola computadora usa 4 terminales:
 ## Menú principal
 
 ```
-1. Consultar inventario general         -> unidades de cada artículo por sucursal, ocupación y espacio libre
+1. Consultar inventario general         -> unidades de cada artículo por sucursal, inventario y espacio libre
 2. Consultar inventario de una sucursal -> unidades y números de serie de una sucursal
 3. Agregar artículos al inventario      -> el maestro reparte las unidades según el espacio libre
-4. Comprar artículo                     -> exclusión mutua + consenso; genera la guía de envío
+4. Comprar artículo                     -> cantidad y sucursal que surte; exclusión mutua + consenso; genera las guías
 5. Consultar guías de envío             -> todas o las de un cliente
 6. Clientes                             -> consultar, registrar y actualizar (lista distribuida)
 7. Estado del clúster                   -> nodos, maestro, conexión, estado de cada sucursal
-8. Mensajería entre sucursales          -> mensajes a todos o a un nodo (primer entregable)
+8. Enviar mensaje                       -> broadcast o a una sucursal
 9. Herramientas                         -> historial de mensajes, bitácora de consenso, reequilibrar
 0. Salir
 ```

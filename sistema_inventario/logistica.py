@@ -125,9 +125,19 @@ def _plan_alta_articulo(datos, origen):
     return operacion, resultado, descripcion
 
 
+def formato_serie(serie):
+    # las series se muestran con al menos 2 dígitos: 1 -> 01
+    return f"{int(serie):02d}"
+
+
 def _plan_venta(datos, origen):
+    # una venta = una o varias unidades de un artículo surtidas por una sola sucursal.
+    # si el cliente pide más de las que hay en esa sucursal, el menú vende las que hay y
+    # pregunta de qué otra sucursal se completa el pedido (cada tramo es una transacción)
     id_articulo = int(datos["id_articulo"])
     id_cliente = int(datos["id_cliente"])
+    id_sucursal = int(datos["id_sucursal"])
+    cantidad = int(datos.get("cantidad") or 1)
     sucursal_venta = red.id_de(origen)
 
     articulo = db.articulo(id_articulo)
@@ -136,31 +146,28 @@ def _plan_venta(datos, origen):
     cliente = db.cliente(id_cliente)
     if cliente is None:
         raise db.ErrorNegocio(f"No existe el cliente {id_cliente}.")
+    if cantidad < 1:
+        raise db.ErrorNegocio("La cantidad debe ser al menos 1.")
+    if id_sucursal not in {s["id_sucursal"] for s in sucursales_disponibles()}:
+        raise db.ErrorNegocio(f"La sucursal {id_sucursal} no está activa.")
 
-    activas = {s["id_sucursal"] for s in sucursales_disponibles()}
-    candidatas = [u for u in db.unidades(id_articulo=id_articulo) if u["id_sucursal"] in activas]
+    # dentro de la sucursal salen primero las series más antiguas
+    candidatas = db.unidades(id_articulo=id_articulo, id_sucursal=id_sucursal)
     if not candidatas:
-        raise db.ErrorNegocio(f"Sin existencias de '{articulo['nombre']}' en las sucursales activas.")
-
-    # se surte de la sucursal donde se hace la compra; si no tiene, de la que tenga más piezas.
-    # dentro de la sucursal sale primero la serie más antigua
-    locales = [u for u in candidatas if u["id_sucursal"] == sucursal_venta]
-    if locales:
-        unidad = locales[0]
-    else:
-        conteo = collections.Counter(u["id_sucursal"] for u in candidatas)
-        surte = max(sorted(conteo), key=lambda id_sucursal: conteo[id_sucursal])
-        unidad = next(u for u in candidatas if u["id_sucursal"] == surte)
+        raise db.ErrorNegocio(f"La sucursal {id_sucursal} ya no tiene '{articulo['nombre']}'.")
+    vendidas = candidatas[:cantidad]
 
     # guía de envío = idarticulo + serie + sucursal + idcliente (con ceros y guiones para leerla)
-    id_guia = f"{id_articulo:04d}-{unidad['serie']:04d}-{unidad['id_sucursal']:02d}-{id_cliente:04d}"
-    operacion = {"op": "venta", "id_guia": id_guia, "id_articulo": id_articulo,
-                 "serie": unidad["serie"], "id_sucursal": unidad["id_sucursal"],
-                 "id_cliente": id_cliente, "sucursal_venta": sucursal_venta,
+    unidades = [[u["serie"], f"{id_articulo:04d}-{u['serie']:04d}-{id_sucursal:02d}-{id_cliente:04d}"]
+                for u in vendidas]
+    operacion = {"op": "venta", "id_articulo": id_articulo, "id_sucursal": id_sucursal,
+                 "id_cliente": id_cliente, "sucursal_venta": sucursal_venta, "unidades": unidades,
                  "precio": articulo["precio"], "fecha": red.ahora()}
-    resultado = dict(operacion, articulo=articulo["nombre"], cliente=cliente["nombre"])
-    descripcion = (f"venta de '{articulo['nombre']}' serie {unidad['serie']} a "
-                   f"{cliente['nombre']} (guía {id_guia})")
+    resultado = dict(operacion, articulo=articulo["nombre"], cliente=cliente["nombre"],
+                     solicitadas=cantidad, vendidas=len(unidades))
+    series = ", ".join(formato_serie(serie) for serie, _ in unidades)
+    descripcion = (f"venta de {len(unidades)} '{articulo['nombre']}' (series {series}) "
+                   f"de la sucursal {id_sucursal} a {cliente['nombre']}")
     return operacion, resultado, descripcion
 
 
@@ -298,7 +305,7 @@ def _revisar_sucursales():
 
         if sucursal["estado"] == "ACTIVA" and conexion == "CAIDO":
             red.evento("maestro", f"falla detectada en {sucursal['nombre']} ({nodo}): se redistribuyen "
-                                  f"sus {sucursal['ocupacion']} artículo(s) entre las demás sucursales")
+                                  f"sus {sucursal['en_inventario']} artículo(s) entre las demás sucursales")
             _aplicar_cambio_estado(id_sucursal, "CAIDA")
         elif sucursal["estado"] == "CAIDA" and conexion == "VIVO":
             red.evento("maestro", f"{sucursal['nombre']} ({nodo}) volvió a responder: se reactiva")
@@ -330,9 +337,10 @@ def agregar_articulos(cantidad, id_articulo=None, nombre=None, precio=None):
                                                "nombre": nombre, "precio": precio})
 
 
-def comprar(id_articulo, id_cliente):
+def comprar(id_articulo, id_cliente, id_sucursal, cantidad):
     # se debe llamar dentro de exclusion.seccion_critica("articulo:<id>")
-    return consenso.proponer("venta", {"id_articulo": id_articulo, "id_cliente": id_cliente})
+    return consenso.proponer("venta", {"id_articulo": id_articulo, "id_cliente": id_cliente,
+                                       "id_sucursal": id_sucursal, "cantidad": cantidad})
 
 
 def registrar_cliente(nombre, telefono, direccion):
