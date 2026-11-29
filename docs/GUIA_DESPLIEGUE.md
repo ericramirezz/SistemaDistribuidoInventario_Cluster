@@ -110,7 +110,7 @@ En el encabezado del menú verás el rol (MAESTRO/ESCLAVO), quién es el maestro
 
 | Requisito | Cómo demostrarlo |
 |---|---|
-| El maestro distribuye los artículos | Opción **1**: cada sucursal empieza con 10 unidades repartidas por el maestro |
+| El maestro distribuye los artículos | Opción **1**: cada sucursal empieza con 14 cajas de mariscos repartidas por el maestro |
 | Agregar artículos desde cualquier sucursal y repartir por mayor espacio | En un esclavo, opción **3**: agrega 6 unidades. Se muestra el espacio libre de cada sucursal y a dónde fue cada unidad |
 | Clientes distribuidos: consultar y actualizar en cualquier sucursal | Opción **6**: registra un cliente en nodo2 y consúltalo en nodo3 |
 | Compra con exclusión mutua (no vender dos veces) | Crea un artículo con **1 unidad**. Entra a la opción **4** con ese artículo en dos VMs y espera en "¿Confirmar?" en la primera. La segunda muestra *esperando turno*. Confirma la primera: la segunda ve *Ya no hay existencias* |

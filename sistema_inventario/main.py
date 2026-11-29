@@ -149,7 +149,7 @@ def compactar(numeros):
 
 
 def dinero(cantidad):
-    return f"${cantidad:,.2f}"
+    return f"{cantidad:.2f}"
 
 
 def nombre_sucursal(id_sucursal):
@@ -250,7 +250,7 @@ def agregar_articulos():
     nombre = precio = None
     if id_articulo is None:
         nombre = leer_texto("  Nombre del artículo nuevo: ", obligatorio=True)
-        precio = leer_decimal("  Precio unitario: $")
+        precio = leer_decimal("  Precio unitario: ")
     elif db.articulo(id_articulo) is None:
         print("  [!] Ese artículo no existe.")
         return

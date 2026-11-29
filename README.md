@@ -1,6 +1,6 @@
 # SistemaDistribuidoInventario_Cluster
 
-Sistema distribuido de inventario y logística en Python (solo línea de comandos) que corre en 4 nodos. Incluye:
+Sistema distribuido de inventario y logística para un mayorista de mariscos, en Python (solo línea de comandos) que corre en 4 nodos. Incluye:
 
 - elección del maestro (Bully)
 - exclusión mutua centralizada para que un artículo no se venda dos veces

@@ -130,7 +130,7 @@ python3 main.py
 
 | Requisito | Cómo comprobarlo |
 |---|---|
-| El maestro distribuye los artículos | Opción **1**: cada sucursal empieza con 10 unidades |
+| El maestro distribuye los artículos | Opción **1**: cada sucursal empieza con 14 cajas de mariscos |
 | Agregar artículos desde cualquier sucursal | En nodo1, opción **3**: agrega 6 unidades. Se muestra a qué sucursal fue cada una |
 | Clientes distribuidos | Opción **6**: registra un cliente en nodo2 y consúltalo en nodo3 |
 | Exclusión mutua | Agrega un artículo con 1 unidad. Entra a la opción **4** en dos VMs con ese artículo y detente en "¿Confirmar?" en la primera. La segunda queda *esperando turno*. Al confirmar la primera, la segunda recibe *Ya no hay existencias* |
@@ -163,8 +163,8 @@ La base de datos se crea sola con los datos iniciales la primera vez que corre e
 | Exclusión mutua | Centralizada en el maestro, cola FIFO, TTL 180 s | `exclusion.py` |
 | Consenso | 2 fases (preparar/confirmar) con quórum de mayoría de nodos activos | `consenso.py` |
 | Capacidad por sucursal | 50 unidades | `db.py` |
-| Inventario inicial | 5 artículos × 8 unidades = 40 (10 por sucursal) | `db.py` |
-| Clientes iniciales | 6 | `db.py` |
+| Inventario inicial | 7 artículos (mariscos de mayoreo, por caja) × 8 cajas = 56 (14 por sucursal) | `db.py` |
+| Clientes iniciales | 6 (restaurantes, hoteles y pescaderías) | `db.py` |
 | Formato de guía | `AAAA-SSSS-UU-CCCC` = id artículo + serie + sucursal + id cliente | `logistica.py` |
 
 ## 8. Problemas comunes

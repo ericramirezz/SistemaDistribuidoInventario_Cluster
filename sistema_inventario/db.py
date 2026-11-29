@@ -95,22 +95,26 @@ SUCURSALES_BASE = {
 CAPACIDAD_BASE = 50
 
 ARTICULOS_BASE = [
-    # (id, nombre, precio, unidades iniciales)
-    (1, "Laptop 14 pulgadas", 15999.00, 8),
-    (2, "Monitor 24 pulgadas", 3499.00, 8),
-    (3, "Teclado mecánico", 899.00, 8),
-    (4, "Mouse inalámbrico", 349.00, 8),
-    (5, "Impresora láser", 4299.00, 8),
+    # inventario de mariscos de mayoreo: cada unidad es una caja o lote que se vende completo
+    # (id, nombre, precio por caja, cajas iniciales)
+    (1, "Camarón jumbo 10 kg", 3850.00, 8),
+    (2, "Pulpo maya 10 kg", 2900.00, 8),
+    (3, "Filete de tilapia 10 kg", 1250.00, 8),
+    (4, "Ostión en concha 100 pz", 1100.00, 8),
+    (5, "Huachinango 10 kg", 2600.00, 8),
+    (6, "Jaiba azul 10 kg", 1400.00, 8),
+    (7, "Calamar gigante 10 kg", 1150.00, 8),
 ]
 
 CLIENTES_BASE = [
+    # clientes de mayoreo: restaurantes, hoteles y pescaderías
     # (id, nombre, teléfono, dirección, sucursal donde se registró)
-    (1, "Ana López Martínez", "7441234567", "Av. Costera Miguel Alemán 120, Acapulco", 1),
-    (2, "Carlos Hernández Ruiz", "5523456789", "Periférico Sur 4500, Pedregal, CDMX", 2),
-    (3, "María Fernanda Torres", "5534567890", "Av. Aquiles Serdán 900, Azcapotzalco, CDMX", 3),
-    (4, "José Luis Morales", "5545678901", "Blvd. Manuel Ávila Camacho 500, Naucalpan", 4),
-    (5, "Lucía Gómez Castro", "7446789012", "Av. Cuauhtémoc 300, Acapulco", 1),
-    (6, "Roberto Sánchez Díaz", "5527890123", "Av. San Jerónimo 1500, CDMX", 2),
+    (1, "Marisquería La Quebrada", "7441234567", "Av. Costera Miguel Alemán 120, Acapulco", 1),
+    (2, "Restaurante Mar del Sur", "5523456789", "Periférico Sur 4500, Pedregal, CDMX", 2),
+    (3, "Cocteles El Güero", "5534567890", "Av. Aquiles Serdán 900, Azcapotzalco, CDMX", 3),
+    (4, "Pescadería San Bartolo", "5545678901", "Blvd. Manuel Ávila Camacho 500, Naucalpan", 4),
+    (5, "Hotel Costa Azul", "7446789012", "Av. Cuauhtémoc 300, Acapulco", 1),
+    (6, "Mariscos El Faro", "5527890123", "Av. San Jerónimo 1500, CDMX", 2),
 ]
 
 
