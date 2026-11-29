@@ -1,33 +1,40 @@
 # exclusion.py
-# exclusión mutua centralizada: el maestro es el coordinador de los candados.
-# antes de vender un artículo la sucursal pide el candado "articulo:<id>" al maestro; mientras lo
-# tenga, ninguna otra sucursal puede vender ese mismo artículo, así no se vende dos veces.
+# exclusión mutua centralizada: el maestro reparte "candados" (permisos) sobre los recursos.
+# antes de vender un artículo, la sucursal pide el candado "articulo:<id>" al maestro. mientras lo
+# tenga, ninguna otra sucursal puede vender ese artículo, así nunca se vende dos veces.
 #
-# algoritmo centralizado con cola fifo:
+# algoritmo centralizado con cola fifo (el primero que llega es el primero en pasar):
 #   1. la sucursal manda candado_solicitar al maestro
-#   2. si el recurso está libre el maestro lo otorga; si no, la petición se forma en la cola y el
-#      maestro contesta hasta que le toque su turno (o hasta que se agote la espera)
-#   3. al terminar, la sucursal manda candado_liberar y el maestro despierta al siguiente
-# protecciones: el candado caduca solo (ttl) y se libera si el nodo que lo tiene se cae.
+#   2. si el recurso está libre, el maestro se lo da. si está ocupado, la petición se forma en la
+#      cola y el maestro contesta hasta que le toque su turno (o se acabe el tiempo de espera)
+#   3. al terminar, la sucursal manda candado_liberar y el maestro deja pasar al siguiente
+# protecciones: un candado caduca solo (ttl) y se libera si el nodo que lo tiene se cae.
+#
+# uso desde el menú:
+#     permiso = exclusion.pedir("articulo:3")
+#     try:
+#         ...sección crítica: solo una sucursal a la vez...
+#     finally:
+#         exclusion.soltar(permiso)
 
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 
 import cluster
 import red
 
-TTL_CANDADO = 180.0     # segundos máximos que un nodo puede retener un candado (la compra es interactiva)
+TTL_CANDADO = 180.0     # segundos máximos que se puede tener un candado (la compra es interactiva)
 ESPERA_MAXIMA = 90.0    # segundos máximos que una sucursal espera su turno
 
-_condicion = threading.Condition()
-_duenos = {}            # recurso -> {"nodo", "id", "expira"}
-_colas = {}             # recurso -> [id_solicitud, ...] en orden de llegada
+# --- tabla de candados (solo la usa el nodo maestro) ---
+_condicion = threading.Condition()   # protege las tablas y permite "dormir" hasta que haya cambios
+_duenos = {}            # recurso -> {"nodo": quién lo tiene, "id": id de la solicitud, "expira": instante}
+_colas = {}             # recurso -> [id_solicitud, id_solicitud, ...] en orden de llegada
 
 
 class SinAcceso(Exception):
-    # no se pudo entrar a la sección crítica (sin maestro, tiempo agotado, etc.)
+    # no se pudo entrar a la sección crítica (no hay maestro, se acabó el tiempo, etc.)
     pass
 
 
@@ -37,62 +44,58 @@ def iniciar():
 
 
 # ---------------------------------------------------------------------------
-# lado del coordinador (solo lo usa el maestro)
+# lado del maestro (coordinador de los candados)
 # ---------------------------------------------------------------------------
 
-def _limpiar_vencidos():
-    # quita candados caducados o de nodos caídos. se llama con _condicion tomada
-    instante = time.monotonic()
-    hubo_cambios = False
+def _quitar_vencidos():
+    # libera los candados que caducaron o cuyo dueño se cayó (se llama con _condicion tomada)
     for recurso, dueno in list(_duenos.items()):
-        nodo_caido = dueno["nodo"] != red.MI_NODO and not cluster.esta_vivo(dueno["nodo"])
-        if dueno["expira"] < instante or nodo_caido:
-            motivo = "su nodo se cayó" if nodo_caido else "caducó"
+        se_cayo = not cluster.esta_vivo(dueno["nodo"])
+        if se_cayo or time.monotonic() > dueno["expira"]:
+            motivo = "su nodo se cayó" if se_cayo else "caducó"
             red.evento("mutex", f"se libera el candado {recurso} de {dueno['nodo']} ({motivo})")
             del _duenos[recurso]
-            hubo_cambios = True
-    if hubo_cambios:
-        _condicion.notify_all()
+            _condicion.notify_all()             # despierta a los que esperan turno
 
 
 def _otorgar(recurso, nodo, id_solicitud, espera):
-    # regresa (true, none) si se otorgó o (false, motivo) si no
+    # intenta darle el candado a 'nodo', esperando hasta 'espera' segundos.
+    # regresa (true, none) si se le dio o (false, motivo) si no
     limite = time.monotonic() + espera
     with _condicion:
         cola = _colas.setdefault(recurso, [])
-        cola.append(id_solicitud)
+        cola.append(id_solicitud)               # se forma al final de la cola
         try:
             while True:
-                _limpiar_vencidos()
+                _quitar_vencidos()
                 if not cluster.soy_lider():
                     return False, "el nodo consultado dejó de ser el maestro"
+                # ¿está libre y es su turno (el primero de la cola)? -> se le da
                 if recurso not in _duenos and cola[0] == id_solicitud:
-                    # está libre y es su turno: se le otorga
-                    cola.pop(0)
                     _duenos[recurso] = {"nodo": nodo, "id": id_solicitud,
                                         "expira": time.monotonic() + TTL_CANDADO}
                     return True, None
-                restante = limite - time.monotonic()
-                if restante <= 0:
+                # si ya no puede esperar más, se le dice quién lo tiene
+                if time.monotonic() >= limite:
                     dueno = _duenos.get(recurso)
                     return False, f"ocupado por {dueno['nodo'] if dueno else 'otra sucursal'}"
-                _condicion.wait(min(restante, 0.5))
+                # duerme hasta que alguien libere (o máximo medio segundo) y vuelve a revisar
+                _condicion.wait(0.5)
         finally:
-            if id_solicitud in cola:
-                cola.remove(id_solicitud)
+            cola.remove(id_solicitud)           # sale de la cola (ya tenga el candado o no)
             if not cola:
-                _colas.pop(recurso, None)
+                del _colas[recurso]
             _condicion.notify_all()
 
 
 def _liberar(recurso, id_solicitud):
     with _condicion:
         dueno = _duenos.get(recurso)
-        if dueno and dueno["id"] == id_solicitud:
-            del _duenos[recurso]
-            _condicion.notify_all()
-            return True
-        return False
+        if dueno is None or dueno["id"] != id_solicitud:
+            return False                        # no era el dueño (por ejemplo, ya había caducado)
+        del _duenos[recurso]
+        _condicion.notify_all()                 # le toca al siguiente de la cola
+        return True
 
 
 def reiniciar():
@@ -104,15 +107,16 @@ def reiniciar():
 
 
 def candados_activos():
+    # para la pantalla de estado: quién tiene cada candado y cuántos esperan
     with _condicion:
-        return {recurso: dict(dueno) for recurso, dueno in _duenos.items()}, \
-               {recurso: len(cola) for recurso, cola in _colas.items()}
+        return ({recurso: dict(dueno) for recurso, dueno in _duenos.items()},
+                {recurso: len(cola) for recurso, cola in _colas.items()})
 
 
 def _al_solicitar(mensaje):
     if not cluster.soy_lider():
         return {"ok": False, "otorgado": False, "motivo": "este nodo no es el maestro"}
-    espera = max(0.0, min(float(mensaje.get("espera", 0)), ESPERA_MAXIMA))
+    espera = min(float(mensaje.get("espera", 0)), ESPERA_MAXIMA)
     otorgado, motivo = _otorgar(mensaje["recurso"], mensaje["origen"], mensaje["id_solicitud"], espera)
     if otorgado:
         red.evento("mutex", f"candado {mensaje['recurso']} otorgado a {mensaje['origen']}")
@@ -120,57 +124,51 @@ def _al_solicitar(mensaje):
 
 
 def _al_liberar(mensaje):
-    liberado = _liberar(mensaje["recurso"], mensaje["id_solicitud"])
-    if liberado:
+    if _liberar(mensaje["recurso"], mensaje["id_solicitud"]):
         red.evento("mutex", f"candado {mensaje['recurso']} liberado por {mensaje['origen']}")
-    return {"ok": True, "liberado": liberado}
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
 # lado de la sucursal que quiere entrar a la sección crítica
 # ---------------------------------------------------------------------------
 
-def _pedir(recurso, espera):
-    # regresa (otorgado, id_solicitud, coordinador, motivo)
-    id_solicitud = f"{red.MI_NODO}-{uuid.uuid4().hex[:8]}"
-    coordinador = cluster.lider
-    if coordinador is None:
-        return False, None, None, "no hay nodo maestro en este momento (elección en curso)"
-    if coordinador == red.MI_NODO:
-        otorgado, motivo = _otorgar(recurso, red.MI_NODO, id_solicitud, espera)
-        if otorgado:
-            red.evento("mutex", f"candado {recurso} otorgado a {red.MI_NODO} (el propio maestro)")
-        return otorgado, id_solicitud, coordinador, motivo
-    respuesta = red.enviar(coordinador, {"tipo": "CANDADO_SOLICITAR", "recurso": recurso,
-                                         "id_solicitud": id_solicitud, "espera": espera},
+def _solicitar(recurso, id_solicitud, maestro, espera):
+    # regresa (otorgado, motivo)
+    if maestro == red.MI_NODO:
+        return _otorgar(recurso, red.MI_NODO, id_solicitud, espera)   # yo soy el maestro
+    respuesta = red.enviar(maestro, {"tipo": "CANDADO_SOLICITAR", "recurso": recurso,
+                                     "id_solicitud": id_solicitud, "espera": espera},
                            timeout=espera + 5)
     if respuesta is None:
-        return False, None, coordinador, f"el maestro ({coordinador}) no respondió"
-    return bool(respuesta.get("otorgado")), id_solicitud, coordinador, respuesta.get("motivo")
+        return False, f"el maestro ({maestro}) no respondió"
+    return respuesta.get("otorgado", False), respuesta.get("motivo")
 
 
-def _soltar(recurso, id_solicitud, coordinador):
-    # el candado se le devuelve al mismo maestro que lo otorgó
-    if coordinador == red.MI_NODO:
-        _liberar(recurso, id_solicitud)
-    elif coordinador:
-        red.enviar(coordinador, {"tipo": "CANDADO_LIBERAR", "recurso": recurso,
-                                 "id_solicitud": id_solicitud}, timeout=3)
+def pedir(recurso, al_esperar=None):
+    # pide el candado al maestro. regresa el "permiso" para soltarlo después, o lanza el error sinacceso.
+    # al_esperar es una función opcional para avisar en pantalla que hay que esperar turno
+    maestro = cluster.lider
+    if maestro is None:
+        raise SinAcceso("no hay nodo maestro en este momento (elección en curso)")
+    id_solicitud = f"{red.MI_NODO}-{uuid.uuid4().hex[:8]}"    # identificador único de esta petición
 
-
-@contextmanager
-def seccion_critica(recurso, al_esperar=None):
-    # uso:   with exclusion.seccion_critica("articulo:3"):
-    #            ...aquí solo entra una sucursal a la vez...
-    otorgado, id_solicitud, coordinador, motivo = _pedir(recurso, 0)
-    if not otorgado and id_solicitud is not None:
-        # el recurso está ocupado: se avisa y se forma en la cola del maestro
+    # primer intento sin esperar: así se sabe si está ocupado y se puede avisar al usuario
+    otorgado, motivo = _solicitar(recurso, id_solicitud, maestro, espera=0)
+    if not otorgado:
         if al_esperar:
             al_esperar(motivo)
-        otorgado, id_solicitud, coordinador, motivo = _pedir(recurso, ESPERA_MAXIMA)
+        # segundo intento: se forma en la cola del maestro y espera su turno
+        otorgado, motivo = _solicitar(recurso, id_solicitud, maestro, espera=ESPERA_MAXIMA)
     if not otorgado:
         raise SinAcceso(motivo or "no se obtuvo el acceso exclusivo")
-    try:
-        yield coordinador
-    finally:
-        _soltar(recurso, id_solicitud, coordinador)
+    return {"recurso": recurso, "id_solicitud": id_solicitud, "maestro": maestro}
+
+
+def soltar(permiso):
+    # devuelve el candado al mismo maestro que lo dio
+    if permiso["maestro"] == red.MI_NODO:
+        _liberar(permiso["recurso"], permiso["id_solicitud"])
+    else:
+        red.enviar(permiso["maestro"], {"tipo": "CANDADO_LIBERAR", "recurso": permiso["recurso"],
+                                        "id_solicitud": permiso["id_solicitud"]})

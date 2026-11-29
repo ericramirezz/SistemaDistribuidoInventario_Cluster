@@ -1,28 +1,30 @@
 # db.py
-# base de datos local de cada sucursal (sqlite, viene incluido en python).
+# base de datos de cada sucursal con sqlite (viene incluido en python, no necesita servidor).
 #
-# cada nodo guarda una réplica completa. los cambios solo entran por el protocolo de consenso
-# (consenso.py), que manda aplicar la misma operación en todos los nodos y en el mismo orden,
-# así todas las réplicas pasan por los mismos estados y quedan idénticas.
+# replicación total: los 4 nodos guardan la base completa (todas las sucursales, artículos,
+# clientes, inventario y guías). los cambios solo entran por consenso.py, que manda aplicar la
+# misma operación en todos los nodos y en el mismo orden, así las 4 copias quedan idénticas.
 #
-# el inventario general está distribuido porque cada unidad física pertenece a una sucursal
-# (columna id_sucursal de la tabla inventario) y el maestro decide dónde queda cada unidad.
+# el inventario está distribuido porque cada caja (fila de la tabla inventario) pertenece a una
+# sucursal (columna id_sucursal), y el maestro decide a qué sucursal va cada una.
+#
+# la base es persistente: vive en datos/inventario_nodo<n>.db y solo se crea con los datos
+# iniciales si el archivo no existe.
 
 import os
 import sqlite3
 import threading
-from contextlib import contextmanager
 
-RUTA = None
-_candado = threading.RLock()     # dentro de un mismo nodo solo hay una escritura a la vez
+RUTA = None                      # ruta del archivo .db de este nodo
+_candado = threading.Lock()      # dentro de un nodo solo hay una escritura a la vez
 
 
 class ErrorNegocio(Exception):
-    # errores de las reglas del negocio: sin existencias, sin espacio, cliente inexistente, etc.
+    # errores de las reglas del negocio: sin existencias, sin espacio, cliente que no existe, etc.
     pass
 
 
-# orden de padres a hijos (para insertar); para borrar se recorre al revés
+# orden de padres a hijos: así se insertan; para borrar se recorre al revés
 TABLAS = ["sucursales", "articulos", "clientes", "inventario", "guias", "transacciones"]
 
 ESQUEMA = """
@@ -30,15 +32,14 @@ CREATE TABLE IF NOT EXISTS sucursales (
     id_sucursal  INTEGER PRIMARY KEY,                    -- es el mismo id del nodo en config.json
     nombre       TEXT    NOT NULL,
     ciudad       TEXT    NOT NULL,
-    capacidad    INTEGER NOT NULL CHECK (capacidad > 0), -- espacio máximo en unidades
-    estado       TEXT    NOT NULL DEFAULT 'ACTIVA'
-                 CHECK (estado IN ('ACTIVA', 'CAIDA'))
+    capacidad    INTEGER NOT NULL,                       -- cajas que caben en la sucursal
+    estado       TEXT    NOT NULL DEFAULT 'ACTIVA'       -- activa o caida
 );
 
 CREATE TABLE IF NOT EXISTS articulos (
     id_articulo  INTEGER PRIMARY KEY,
     nombre       TEXT    NOT NULL UNIQUE,
-    precio       REAL    NOT NULL CHECK (precio >= 0),
+    precio       REAL    NOT NULL,                       -- precio por caja
     ultima_serie INTEGER NOT NULL DEFAULT 0              -- último número de serie asignado
 );
 
@@ -50,7 +51,7 @@ CREATE TABLE IF NOT EXISTS clientes (
     id_sucursal  INTEGER NOT NULL REFERENCES sucursales(id_sucursal)  -- donde se registró
 );
 
--- cada fila es una unidad física; (id_articulo, serie) la identifica de forma única
+-- una fila por caja física; (id_articulo, serie) la identifica
 CREATE TABLE IF NOT EXISTS inventario (
     id_articulo  INTEGER NOT NULL REFERENCES articulos(id_articulo),
     serie        INTEGER NOT NULL,
@@ -58,35 +59,34 @@ CREATE TABLE IF NOT EXISTS inventario (
     PRIMARY KEY (id_articulo, serie)
 );
 
--- guía de envío: id_guia = idarticulo + serie + sucursal + idcliente
+-- una fila por caja vendida. id_guia = idarticulo-serie-sucursal-idcliente
 CREATE TABLE IF NOT EXISTS guias (
     id_guia        TEXT    PRIMARY KEY,
     id_articulo    INTEGER NOT NULL REFERENCES articulos(id_articulo),
     serie          INTEGER NOT NULL,
     id_sucursal    INTEGER NOT NULL REFERENCES sucursales(id_sucursal), -- sucursal que surte
     id_cliente     INTEGER NOT NULL REFERENCES clientes(id_cliente),
-    sucursal_venta INTEGER NOT NULL REFERENCES sucursales(id_sucursal), -- donde se compró
+    sucursal_venta INTEGER NOT NULL REFERENCES sucursales(id_sucursal), -- donde se hizo la compra
     precio         REAL    NOT NULL,
     fecha          TEXT    NOT NULL
 );
 
--- bitácora de transacciones confirmadas por consenso; la última fila es la versión de la réplica
+-- bitácora del consenso: una fila por cambio confirmado. la última fila es la versión de la réplica
 CREATE TABLE IF NOT EXISTS transacciones (
     version      INTEGER PRIMARY KEY,
     txid         TEXT    NOT NULL UNIQUE,
     operacion    TEXT    NOT NULL,
     descripcion  TEXT    NOT NULL,
     origen       TEXT    NOT NULL,                       -- nodo que pidió el cambio
-    maestro      TEXT    NOT NULL,                       -- nodo que coordinó el consenso
+    maestro      TEXT    NOT NULL,                       -- nodo que coordinó la votación
     votos        TEXT    NOT NULL,
     fecha        TEXT    NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS idx_inventario_sucursal ON inventario(id_sucursal);
 """
 
-# datos semilla: son iguales en los 4 nodos, así todas las réplicas arrancan en la versión 0
+# datos iniciales: son iguales en los 4 nodos, así todas las réplicas arrancan en la versión 0
 SUCURSALES_BASE = {
+    # id: (nombre, ciudad)
     1: ("Sucursal Acapulco", "Acapulco, Gro."),
     2: ("Sucursal Pedregal", "Coyoacán, CDMX"),
     3: ("Sucursal Azcapotzalco", "Azcapotzalco, CDMX"),
@@ -95,7 +95,7 @@ SUCURSALES_BASE = {
 CAPACIDAD_BASE = 50
 
 ARTICULOS_BASE = [
-    # inventario de mariscos de mayoreo: cada unidad es una caja o lote que se vende completo
+    # mariscos de mayoreo: cada unidad es una caja o lote que se vende completo
     # (id, nombre, precio por caja, cajas iniciales)
     (1, "Camarón jumbo 10 kg", 3850.00, 8),
     (2, "Pulpo maya 10 kg", 2900.00, 8),
@@ -119,42 +119,23 @@ CLIENTES_BASE = [
 
 
 # ---------------------------------------------------------------------------
-# conexión
+# conexión y utilidades
 # ---------------------------------------------------------------------------
 
 def _conectar():
     conexion = sqlite3.connect(RUTA, timeout=15)
-    conexion.row_factory = sqlite3.Row
-    conexion.execute("PRAGMA foreign_keys = ON")
+    conexion.row_factory = sqlite3.Row             # filas como diccionarios: fila["nombre"]
+    conexion.execute("PRAGMA foreign_keys = ON")   # sqlite revisa las referencias entre tablas
     return conexion
 
 
-@contextmanager
-def _transaccion():
-    # abre una transacción de escritura; si algo falla se deshace completa (rollback)
-    conexion = _conectar()
-    try:
-        conexion.execute("BEGIN IMMEDIATE")
-        yield conexion
-        conexion.commit()
-    except BaseException:
-        conexion.rollback()
-        raise
-    finally:
-        conexion.close()
-
-
 def _consultar(sql, parametros=()):
+    # ejecuta un select y regresa una lista de diccionarios
     conexion = _conectar()
     try:
-        return [dict(fila) for fila in conexion.execute(sql, parametros).fetchall()]
+        return [dict(fila) for fila in conexion.execute(sql, parametros)]
     finally:
         conexion.close()
-
-
-def _consultar_uno(sql, parametros=()):
-    filas = _consultar(sql, parametros)
-    return filas[0] if filas else None
 
 
 def _exigir(condicion, mensaje):
@@ -167,51 +148,44 @@ def _exigir(condicion, mensaje):
 # ---------------------------------------------------------------------------
 
 def inicializar(nombre_nodo, ids_sucursales, carpeta):
-    # crea el archivo de la bd (si no existe), las tablas y los datos semilla.
-    # regresa true si la bd se creó desde cero
+    # abre (o crea) el archivo de la bd. si está vacía, carga los datos iniciales.
+    # regresa true si se creó desde cero
     global RUTA
     RUTA = os.path.join(carpeta, f"inventario_{nombre_nodo}.db")
     conexion = _conectar()
     try:
-        conexion.execute("PRAGMA journal_mode = WAL")   # lecturas y escrituras sin bloquearse
-        conexion.executescript(ESQUEMA)
+        conexion.execute("PRAGMA journal_mode = WAL")    # permite leer mientras otro hilo escribe
+        conexion.executescript(ESQUEMA)                  # crea las tablas que no existan
         vacia = conexion.execute("SELECT COUNT(*) FROM sucursales").fetchone()[0] == 0
+        if vacia:
+            _cargar_datos_iniciales(conexion, sorted(ids_sucursales))
+            conexion.commit()
+        return vacia
     finally:
         conexion.close()
-    if vacia:
-        with _candado, _transaccion() as conexion:
-            _cargar_datos_iniciales(conexion, sorted(ids_sucursales))
-    return vacia
 
 
 def _cargar_datos_iniciales(conexion, ids):
     for id_sucursal in ids:
         nombre, ciudad = SUCURSALES_BASE.get(id_sucursal, (f"Sucursal {id_sucursal}", "Sin ciudad"))
-        conexion.execute(
-            "INSERT INTO sucursales (id_sucursal, nombre, ciudad, capacidad, estado) "
-            "VALUES (?, ?, ?, ?, 'ACTIVA')",
-            (id_sucursal, nombre, ciudad, CAPACIDAD_BASE))
+        conexion.execute("INSERT INTO sucursales VALUES (?, ?, ?, ?, 'ACTIVA')",
+                         (id_sucursal, nombre, ciudad, CAPACIDAD_BASE))
 
-    # las unidades iniciales se reparten con la misma regla del maestro (mayor espacio libre).
-    # como todas las sucursales arrancan vacías y con la misma capacidad, eso equivale a turnarse
+    # las cajas iniciales se reparten por turnos (1, 2, 3, 4, 1, 2...). como todas las sucursales
+    # empiezan vacías e iguales, es lo mismo que la regla del maestro de "mayor espacio libre"
     turno = 0
     for id_articulo, nombre, precio, cantidad in ARTICULOS_BASE:
-        conexion.execute(
-            "INSERT INTO articulos (id_articulo, nombre, precio, ultima_serie) VALUES (?, ?, ?, ?)",
-            (id_articulo, nombre, precio, cantidad))
+        conexion.execute("INSERT INTO articulos VALUES (?, ?, ?, ?)", (id_articulo, nombre, precio, cantidad))
         for serie in range(1, cantidad + 1):
-            conexion.execute(
-                "INSERT INTO inventario (id_articulo, serie, id_sucursal) VALUES (?, ?, ?)",
-                (id_articulo, serie, ids[turno % len(ids)]))
+            id_sucursal = ids[turno % len(ids)]
+            conexion.execute("INSERT INTO inventario VALUES (?, ?, ?)", (id_articulo, serie, id_sucursal))
             turno += 1
 
     for id_cliente, nombre, telefono, direccion, id_sucursal in CLIENTES_BASE:
         if id_sucursal not in ids:
             id_sucursal = ids[0]
-        conexion.execute(
-            "INSERT INTO clientes (id_cliente, nombre, telefono, direccion, id_sucursal) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (id_cliente, nombre, telefono, direccion, id_sucursal))
+        conexion.execute("INSERT INTO clientes VALUES (?, ?, ?, ?, ?)",
+                         (id_cliente, nombre, telefono, direccion, id_sucursal))
 
 
 # ---------------------------------------------------------------------------
@@ -219,13 +193,14 @@ def _cargar_datos_iniciales(conexion, ids):
 # ---------------------------------------------------------------------------
 
 def _huella(conexion):
-    fila = conexion.execute(
-        "SELECT version, txid FROM transacciones ORDER BY version DESC LIMIT 1").fetchone()
-    return (fila["version"], fila["txid"]) if fila else (0, "inicial")
+    fila = conexion.execute("SELECT version, txid FROM transacciones ORDER BY version DESC LIMIT 1").fetchone()
+    if fila is None:
+        return (0, "inicial")              # todavía no hay cambios: versión 0
+    return (fila["version"], fila["txid"])
 
 
 def huella():
-    # (versión, txid de la última transacción): sirve para saber si dos réplicas son iguales
+    # (versión, txid de la última transacción). si dos réplicas tienen la misma huella, son iguales
     conexion = _conectar()
     try:
         return _huella(conexion)
@@ -234,9 +209,10 @@ def huella():
 
 
 def sucursales():
+    # cada sucursal con sus cajas en inventario y su espacio libre
     return _consultar("""
         SELECT s.id_sucursal, s.nombre, s.ciudad, s.capacidad, s.estado,
-               COUNT(i.serie) AS en_inventario,
+               COUNT(i.serie)               AS en_inventario,
                s.capacidad - COUNT(i.serie) AS libre
         FROM sucursales s
         LEFT JOIN inventario i ON i.id_sucursal = s.id_sucursal
@@ -245,10 +221,14 @@ def sucursales():
 
 
 def sucursal(id_sucursal):
-    return next((s for s in sucursales() if s["id_sucursal"] == id_sucursal), None)
+    for s in sucursales():
+        if s["id_sucursal"] == id_sucursal:
+            return s
+    return None
 
 
 def articulos():
+    # cada artículo con el total de cajas que hay en todas las sucursales
     return _consultar("""
         SELECT a.id_articulo, a.nombre, a.precio, a.ultima_serie,
                COUNT(i.serie) AS existencias
@@ -259,56 +239,56 @@ def articulos():
 
 
 def articulo(id_articulo):
-    return next((a for a in articulos() if a["id_articulo"] == id_articulo), None)
+    for a in articulos():
+        if a["id_articulo"] == id_articulo:
+            return a
+    return None
 
 
 def articulo_por_nombre(nombre):
-    fila = _consultar_uno(
-        "SELECT id_articulo FROM articulos WHERE lower(nombre) = lower(?)", (nombre.strip(),))
-    return articulo(fila["id_articulo"]) if fila else None
+    for a in articulos():
+        if a["nombre"].lower() == nombre.strip().lower():
+            return a
+    return None
 
 
 def existencias():
-    # matriz artículo x sucursal: {(id_articulo, id_sucursal): cantidad}
-    filas = _consultar("""
-        SELECT id_articulo, id_sucursal, COUNT(*) AS cantidad
-        FROM inventario
-        GROUP BY id_articulo, id_sucursal""")
+    # cajas de cada artículo en cada sucursal: {(id_articulo, id_sucursal): cantidad}
+    filas = _consultar("SELECT id_articulo, id_sucursal, COUNT(*) AS cantidad "
+                       "FROM inventario GROUP BY id_articulo, id_sucursal")
     return {(f["id_articulo"], f["id_sucursal"]): f["cantidad"] for f in filas}
 
 
 def unidades(id_articulo=None, id_sucursal=None):
-    sql = """
-        SELECT i.id_articulo, a.nombre, i.serie, i.id_sucursal
-        FROM inventario i
-        JOIN articulos a ON a.id_articulo = i.id_articulo"""
-    condiciones, parametros = [], []
+    # lista de cajas (artículo, serie, sucursal); se puede filtrar por artículo y/o por sucursal
+    sql = ("SELECT i.id_articulo, a.nombre, i.serie, i.id_sucursal "
+           "FROM inventario i JOIN articulos a ON a.id_articulo = i.id_articulo WHERE 1 = 1")
+    parametros = []
     if id_articulo is not None:
-        condiciones.append("i.id_articulo = ?")
+        sql += " AND i.id_articulo = ?"
         parametros.append(id_articulo)
     if id_sucursal is not None:
-        condiciones.append("i.id_sucursal = ?")
+        sql += " AND i.id_sucursal = ?"
         parametros.append(id_sucursal)
-    if condiciones:
-        sql += " WHERE " + " AND ".join(condiciones)
-    sql += " ORDER BY i.id_articulo, i.serie"
-    return _consultar(sql, parametros)
+    return _consultar(sql + " ORDER BY i.id_articulo, i.serie", parametros)
 
 
 def clientes():
     return _consultar("""
-        SELECT c.id_cliente, c.nombre, c.telefono, c.direccion, c.id_sucursal,
-               s.nombre AS sucursal
+        SELECT c.id_cliente, c.nombre, c.telefono, c.direccion, c.id_sucursal, s.nombre AS sucursal
         FROM clientes c
         JOIN sucursales s ON s.id_sucursal = c.id_sucursal
         ORDER BY c.id_cliente""")
 
 
 def cliente(id_cliente):
-    return next((c for c in clientes() if c["id_cliente"] == id_cliente), None)
+    for c in clientes():
+        if c["id_cliente"] == id_cliente:
+            return c
+    return None
 
 
-def guias(id_cliente=None, limite=30):
+def guias(id_cliente=None, limite=50):
     sql = """
         SELECT g.id_guia, g.id_articulo, a.nombre AS articulo, g.serie, g.id_sucursal,
                g.id_cliente, c.nombre AS cliente, g.sucursal_venta, g.precio, g.fecha
@@ -319,7 +299,7 @@ def guias(id_cliente=None, limite=30):
     if id_cliente is not None:
         sql += " WHERE g.id_cliente = ?"
         parametros.append(id_cliente)
-    sql += " ORDER BY g.rowid DESC LIMIT ?"
+    sql += " ORDER BY g.rowid DESC LIMIT ?"            # las más recientes primero
     parametros.append(limite)
     return _consultar(sql, parametros)
 
@@ -328,12 +308,12 @@ def transacciones(limite=20):
     return _consultar("SELECT * FROM transacciones ORDER BY version DESC LIMIT ?", (limite,))
 
 
-def siguiente_id(tabla, columna):
-    # solo se permiten estas combinaciones para no armar sql con texto arbitrario
-    if (tabla, columna) not in {("articulos", "id_articulo"), ("clientes", "id_cliente")}:
-        raise ValueError("tabla o columna no permitida")
-    fila = _consultar_uno(f"SELECT COALESCE(MAX({columna}), 0) + 1 AS siguiente FROM {tabla}")
-    return fila["siguiente"]
+def siguiente_id_articulo():
+    return _consultar("SELECT COALESCE(MAX(id_articulo), 0) + 1 AS id FROM articulos")[0]["id"]
+
+
+def siguiente_id_cliente():
+    return _consultar("SELECT COALESCE(MAX(id_cliente), 0) + 1 AS id FROM clientes")[0]["id"]
 
 
 # ---------------------------------------------------------------------------
@@ -341,57 +321,48 @@ def siguiente_id(tabla, columna):
 # ---------------------------------------------------------------------------
 
 def _ejecutar(conexion, op):
-    # ejecuta una operación concreta (ya calculada por el maestro) dentro de una transacción.
-    # todas las réplicas ejecutan exactamente lo mismo, por eso no se generan ids aquí
-    tipo = op.get("op")
+    # ejecuta una operación ya calculada por el maestro. todas las réplicas ejecutan exactamente
+    # lo mismo (por eso aquí no se inventan ids ni series: ya vienen en la operación)
+    tipo = op["op"]
 
     if tipo == "alta_articulo":
-        nuevo = op.get("nuevo")
-        if nuevo:
-            conexion.execute(
-                "INSERT INTO articulos (id_articulo, nombre, precio, ultima_serie) VALUES (?, ?, ?, 0)",
-                (nuevo["id_articulo"], nuevo["nombre"], nuevo["precio"]))
-        for serie, id_sucursal in op["unidades"]:
-            conexion.execute(
-                "INSERT INTO inventario (id_articulo, serie, id_sucursal) VALUES (?, ?, ?)",
-                (op["id_articulo"], serie, id_sucursal))
-        cursor = conexion.execute(
-            "UPDATE articulos SET ultima_serie = ? WHERE id_articulo = ?",
-            (op["ultima_serie"], op["id_articulo"]))
-        _exigir(cursor.rowcount == 1, "el artículo no existe")
+        if op["nuevo"]:                                   # artículo que no existía en el catálogo
+            nuevo = op["nuevo"]
+            conexion.execute("INSERT INTO articulos VALUES (?, ?, ?, 0)",
+                             (nuevo["id_articulo"], nuevo["nombre"], nuevo["precio"]))
+        for serie, id_sucursal in op["unidades"]:         # una fila por caja nueva
+            conexion.execute("INSERT INTO inventario VALUES (?, ?, ?)", (op["id_articulo"], serie, id_sucursal))
+        conexion.execute("UPDATE articulos SET ultima_serie = ? WHERE id_articulo = ?",
+                         (op["ultima_serie"], op["id_articulo"]))
         _revisar_capacidad(conexion)
 
     elif tipo == "venta":
-        # por cada unidad vendida: se descuenta del inventario y se guarda su guía de envío
         for serie, id_guia in op["unidades"]:
+            # 1. se saca la caja del inventario (si ya no está, alguien la vendió antes)
             cursor = conexion.execute(
                 "DELETE FROM inventario WHERE id_articulo = ? AND serie = ? AND id_sucursal = ?",
                 (op["id_articulo"], serie, op["id_sucursal"]))
             _exigir(cursor.rowcount == 1, "la unidad ya no está disponible (¿se vendió en otra sucursal?)")
-            conexion.execute(
-                "INSERT INTO guias (id_guia, id_articulo, serie, id_sucursal, id_cliente, "
-                "sucursal_venta, precio, fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (id_guia, op["id_articulo"], serie, op["id_sucursal"], op["id_cliente"],
-                 op["sucursal_venta"], op["precio"], op["fecha"]))
+            # 2. se guarda su guía de envío
+            conexion.execute("INSERT INTO guias VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                             (id_guia, op["id_articulo"], serie, op["id_sucursal"], op["id_cliente"],
+                              op["sucursal_venta"], op["precio"], op["fecha"]))
 
     elif tipo == "alta_cliente":
-        conexion.execute(
-            "INSERT INTO clientes (id_cliente, nombre, telefono, direccion, id_sucursal) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (op["id_cliente"], op["nombre"], op["telefono"], op["direccion"], op["id_sucursal"]))
+        conexion.execute("INSERT INTO clientes VALUES (?, ?, ?, ?, ?)",
+                         (op["id_cliente"], op["nombre"], op["telefono"], op["direccion"], op["id_sucursal"]))
 
     elif tipo == "actualizar_cliente":
-        cursor = conexion.execute(
-            "UPDATE clientes SET nombre = ?, telefono = ?, direccion = ? WHERE id_cliente = ?",
-            (op["nombre"], op["telefono"], op["direccion"], op["id_cliente"]))
+        cursor = conexion.execute("UPDATE clientes SET nombre = ?, telefono = ?, direccion = ? WHERE id_cliente = ?",
+                                  (op["nombre"], op["telefono"], op["direccion"], op["id_cliente"]))
         _exigir(cursor.rowcount == 1, "el cliente no existe")
 
     elif tipo == "estado_sucursal":
-        cursor = conexion.execute(
-            "UPDATE sucursales SET estado = ? WHERE id_sucursal = ?",
-            (op["estado"], op["id_sucursal"]))
+        # marcar una sucursal como caida (y mover sus cajas) o reactivarla
+        cursor = conexion.execute("UPDATE sucursales SET estado = ? WHERE id_sucursal = ?",
+                                  (op["estado"], op["id_sucursal"]))
         _exigir(cursor.rowcount == 1, "la sucursal no existe")
-        _mover(conexion, op.get("movimientos", []))
+        _mover(conexion, op["movimientos"])
 
     elif tipo == "reequilibrar":
         _mover(conexion, op["movimientos"])
@@ -404,100 +375,108 @@ def _mover(conexion, movimientos):
     # cada movimiento es [id_articulo, serie, sucursal_origen, sucursal_destino]
     for id_articulo, serie, desde, hacia in movimientos:
         cursor = conexion.execute(
-            "UPDATE inventario SET id_sucursal = ? "
-            "WHERE id_articulo = ? AND serie = ? AND id_sucursal = ?",
+            "UPDATE inventario SET id_sucursal = ? WHERE id_articulo = ? AND serie = ? AND id_sucursal = ?",
             (hacia, id_articulo, serie, desde))
         _exigir(cursor.rowcount == 1, f"la unidad {id_articulo}-{serie} no está en la sucursal {desde}")
     _revisar_capacidad(conexion)
 
 
 def _revisar_capacidad(conexion):
-    fila = conexion.execute("""
-        SELECT s.id_sucursal
-        FROM sucursales s
+    # ninguna sucursal puede tener más cajas que su capacidad
+    llena = conexion.execute("""
+        SELECT s.id_sucursal FROM sucursales s
         JOIN inventario i ON i.id_sucursal = s.id_sucursal
         GROUP BY s.id_sucursal
-        HAVING COUNT(*) > s.capacidad
-        LIMIT 1""").fetchone()
-    if fila is not None:
-        raise ErrorNegocio(f"la sucursal {fila[0]} excedería su capacidad")
+        HAVING COUNT(*) > s.capacidad""").fetchone()
+    _exigir(llena is None, f"la sucursal {llena[0] if llena else ''} excedería su capacidad")
 
 
 def validar(operacion):
-    # fase 1 del consenso: se ejecuta la operación y se deshace (rollback). si no truena, el voto es sí
+    # fase 1 del consenso: se ejecuta la operación y luego se deshace (rollback).
+    # si no hubo error, la réplica vota sí
     with _candado:
         conexion = _conectar()
         try:
-            conexion.execute("BEGIN IMMEDIATE")
             _ejecutar(conexion, operacion)
             return True, ""
         except (sqlite3.Error, ErrorNegocio, KeyError, TypeError, ValueError) as error:
             return False, str(error)
         finally:
-            conexion.rollback()
+            conexion.rollback()                           # nunca se guarda nada al validar
             conexion.close()
 
 
-def aplicar(operacion, version, txid, base, descripcion, origen, maestro, votos, fecha):
-    # fase 2 del consenso: aplica la transacción solo si esta réplica está justo en la versión
-    # anterior (base). regresa "aplicada", "duplicada" (ya la tenía) o "desfasada" (le faltan cambios)
-    with _candado, _transaccion() as conexion:
-        actual = _huella(conexion)
-        if actual[0] >= version:
-            return "duplicada"
-        if actual != (version - 1, base):
-            return "desfasada"
-        _ejecutar(conexion, operacion)
-        conexion.execute(
-            "INSERT INTO transacciones (version, txid, operacion, descripcion, origen, maestro, "
-            "votos, fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (version, txid, operacion["op"], descripcion, origen, maestro, votos, fecha))
-        return "aplicada"
+def aplicar(tx):
+    # fase 2 del consenso: guarda la transacción 'tx' solo si esta réplica está justo en la versión
+    # anterior. regresa "aplicada", "duplicada" (ya la tenía) o "desfasada" (le faltan cambios)
+    with _candado:
+        conexion = _conectar()
+        try:
+            actual = _huella(conexion)
+            if actual[0] >= tx["version"]:
+                return "duplicada"
+            if actual != (tx["version"] - 1, tx["base"]):
+                return "desfasada"
+            _ejecutar(conexion, tx["operacion"])
+            conexion.execute("INSERT INTO transacciones VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                             (tx["version"], tx["txid"], tx["operacion"]["op"], tx["descripcion"],
+                              tx["origen"], tx["maestro"], tx["votos"], tx["fecha"]))
+            conexion.commit()                             # todo o nada
+            return "aplicada"
+        except BaseException:
+            conexion.rollback()
+            raise
+        finally:
+            conexion.close()
 
 
 # ---------------------------------------------------------------------------
-# copia completa (para sincronizar un nodo que se reincorpora o que quedó desfasado)
+# copia completa (para sincronizar un nodo que regresa o que se atrasó)
 # ---------------------------------------------------------------------------
 
 def exportar():
-    conexion = _conectar()
-    try:
-        conexion.execute("BEGIN")    # una sola transacción de lectura = copia consistente
-        return {
-            tabla: [dict(fila) for fila in conexion.execute(f"SELECT * FROM {tabla} ORDER BY rowid")]
-            for tabla in TABLAS
-        }
-    finally:
-        conexion.rollback()
-        conexion.close()
+    # regresa {tabla: [filas]} con toda la bd. se toma el candado para que ninguna escritura
+    # cambie los datos a media copia
+    with _candado:
+        conexion = _conectar()
+        try:
+            return {tabla: [dict(fila) for fila in conexion.execute(f"SELECT * FROM {tabla} ORDER BY rowid")]
+                    for tabla in TABLAS}
+        finally:
+            conexion.close()
 
 
 def huella_de(copia):
-    filas = copia.get("transacciones") or []
-    if not filas:
+    # versión y txid de una copia exportada (la transacción más alta que trae)
+    transacciones_copia = copia.get("transacciones") or []
+    if not transacciones_copia:
         return (0, "inicial")
-    ultima = max(filas, key=lambda fila: fila["version"])
+    ultima = max(transacciones_copia, key=lambda fila: fila["version"])
     return (ultima["version"], ultima["txid"])
 
 
 def importar(copia):
-    # reemplaza toda la réplica local por la copia recibida, en una sola transacción.
-    # nunca se retrocede: si la copia es más vieja que la réplica local (o es igual) no se importa.
+    # reemplaza toda la bd local por la copia, en una sola transacción.
+    # nunca se retrocede: si la copia es más vieja o igual que la réplica local, no se importa.
     # regresa true si se importó
-    nueva = huella_de(copia)
-    with _candado, _transaccion() as conexion:
-        actual = _huella(conexion)
-        if nueva[0] < actual[0] or nueva == actual:
-            return False
-        for tabla in reversed(TABLAS):
-            conexion.execute(f"DELETE FROM {tabla}")
-        for tabla in TABLAS:
-            # solo se aceptan columnas que existen en la tabla (protección contra datos raros)
-            validas = {columna[1] for columna in conexion.execute(f"PRAGMA table_info({tabla})")}
-            for fila in copia.get(tabla, []):
-                columnas = [c for c in fila if c in validas]
-                marcas = ", ".join("?" for _ in columnas)
-                conexion.execute(
-                    f"INSERT INTO {tabla} ({', '.join(columnas)}) VALUES ({marcas})",
-                    [fila[c] for c in columnas])
-        return True
+    with _candado:
+        conexion = _conectar()
+        try:
+            actual = _huella(conexion)
+            nueva = huella_de(copia)
+            if nueva[0] < actual[0] or nueva == actual:
+                return False
+            for tabla in reversed(TABLAS):                # se borra de hijos a padres
+                conexion.execute(f"DELETE FROM {tabla}")
+            for tabla in TABLAS:                          # se inserta de padres a hijos
+                for fila in copia[tabla]:
+                    columnas = ", ".join(fila)
+                    signos = ", ".join("?" for _ in fila)
+                    conexion.execute(f"INSERT INTO {tabla} ({columnas}) VALUES ({signos})", list(fila.values()))
+            conexion.commit()
+            return True
+        except BaseException:
+            conexion.rollback()
+            raise
+        finally:
+            conexion.close()
