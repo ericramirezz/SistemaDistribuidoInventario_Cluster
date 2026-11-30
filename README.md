@@ -15,5 +15,4 @@ Sistema distribuido de inventario y logística para un mayorista de mariscos, en
 | `despliegue/configurar_vm.sh` | Configura una VM Debian como nodo: nombre, IP fija, hosts y config.json |
 | `docs/GUIA_DESPLIEGUE.md` | Paso a paso: red del host, VMs, demostración y exportación a la USB |
 | `docs/ARCHIVO_TECNICO.md` | Archivo técnico de la entrega: IPs, rutas, puertos y credenciales |
-| `ejemplo/` | Proyecto de referencia de otro equipo (no se entrega) |
-| `indicaciones.txt` | Requisitos del proyecto |
+

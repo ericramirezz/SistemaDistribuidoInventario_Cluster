@@ -12,7 +12,7 @@
 #   logistica.py  reglas del negocio: reparto por espacio, ventas, guías, redistribución
 #   db.py         base de datos sqlite de este nodo (réplica completa)
 
-import argparse
+import argparse 
 import sys
 import time
 
@@ -26,11 +26,7 @@ import red
 LINEA = "=" * 72
 SUBLINEA = "  " + "-" * 70
 
-
-# ---------------------------------------------------------------------------
 # arranque del nodo
-# ---------------------------------------------------------------------------
-
 def arrancar(ruta_config, nodo):
     # 1. leer config.json y abrir (o crear) la base de datos
     red.cargar_configuracion(ruta_config, nodo)
