@@ -71,10 +71,7 @@ def arrancar(ruta_config, nodo):
         time.sleep(0.3)
     time.sleep(1.0)
 
-
-# ---------------------------------------------------------------------------
 # lectura de datos del teclado
-# ---------------------------------------------------------------------------
 
 def pausa():
     input("\n  Presiona Enter para continuar...")
@@ -707,11 +704,11 @@ def main():
 
     arrancar(argumentos.config, argumentos.nodo)
     try:
-        menu_principal()
+        menu_principal() #llama al menú principal y espera a que el usuario decida salir
     except (KeyboardInterrupt, EOFError):
         pass
     print(f"\n  {red.MI_NODO} apagado. Los demás nodos detectarán su salida; si era el maestro "
-          "habrá elección y su inventario se redistribuirá.")
+          "habrá elección y su inventario se redistribuirá.") #esto e spara que el usuario vea el mensaje antes de que se cierre la ventana
 
 
 if __name__ == "__main__":
