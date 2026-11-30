@@ -33,7 +33,7 @@ Al terminar, borra la carpeta `sistema_inventario/datos/` para que no se vaya co
 
 ## Paso 1: activar la red `virbr0` en el host (Fedora)
 
-Tus VMs están conectadas al puente `virbr0`, que ahora no existe en el host. Sin él, las VMs no arrancan o quedan sin red:
+Tus VMs están conectadas al puente `virbr0`, un switch virtual que crea la red 192.168.122.0/24 dentro de Fedora. Sin él, las VMs no arrancan o se quedan sin red, aunque conozcas sus IPs. Si `sudo virsh net-list --all` ya muestra `default activo`, este paso ya está hecho:
 
 ```bash
 sudo virsh net-start default        # crea virbr0 (192.168.122.1)
@@ -82,6 +82,8 @@ exit
 ```
 
 El script deja el nombre `nodoN`, la IP `192.168.122.10N`, los 4 nodos en `/etc/hosts` y el `hostname` correcto en `config.json`.
+
+> **¿Por qué no usar la IP que Boxes le asignó a cada VM?** Esa IP es automática (DHCP) y puede cambiar al reiniciar. Además, en VirtualBox o VMware (red interna, en la computadora del profesor) nadie reparte IPs, así que las VMs se quedarían sin dirección. Con IP fija, `config.json` siempre apunta a la dirección correcta y el sistema funciona en cualquier hipervisor. El detalle está en `ARCHIVO_TECNICO.md`, sección 3.
 
 ## Paso 4: verificar la red entre VMs
 

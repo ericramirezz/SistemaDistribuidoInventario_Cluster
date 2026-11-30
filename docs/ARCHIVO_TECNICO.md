@@ -47,6 +47,16 @@ Los discos `.vmdk` abren en **VirtualBox** (gratuito) y en **VMware Workstation*
 - Protocolo: TCP, mensajes JSON de una línea con respuesta (ACK). No hay firewall activo.
 - El sistema no necesita internet.
 
+### ¿Por qué IPs fijas?
+
+Al crear las VMs en GNOME Boxes, cada una recibió una IP automática (DHCP) de la red virtual del equipo anfitrión. Antes de entregarlas se cambiaron por IPs fijas (`192.168.122.101` a `.104`) por tres razones:
+
+1. **El programa localiza a los demás nodos por su IP**, que está escrita en `config.json`. Una IP automática puede cambiar al reiniciar la VM o el anfitrión. Si cambia, los nodos ya no se encuentran.
+2. **En la computadora del evaluador no hay quién reparta IPs.** En VirtualBox ("Red interna") y VMware ("LAN Segment") las VMs se conectan entre sí sin servidor DHCP. Con IP automática se quedarían sin dirección; con IP fija funcionan apenas encienden.
+3. **La configuración queda igual en cualquier hipervisor.** La IP se guarda dentro de Debian (perfil de NetworkManager `inventario-sd`, o systemd-networkd), sin depender del nombre de la tarjeta de red. Por eso funciona igual en Boxes, VirtualBox o VMware.
+
+Esta configuración la hace el script `despliegue/configurar_vm.sh <número de nodo>`. Además pone el nombre del equipo (`nodoN`), agrega los 4 nodos a `/etc/hosts` y ajusta `config.json`.
+
 ## 4. Instalación en Windows
 
 Copia primero la carpeta `MVs` de la USB al disco duro, por ejemplo a `C:\MVs`. Desde la USB funcionaría, pero muy lento.
